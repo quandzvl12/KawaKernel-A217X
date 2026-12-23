@@ -17,6 +17,10 @@
 #include <linux/cpu.h>
 #include <linux/cpufreq.h>
 #include <linux/init.h>
+#include <linux/kernel.h>
+#ifdef CONFIG_INPUT_BOOST_GPU
+#include <linux/gpu_input_boost.h>
+#endif
 #include <linux/input.h>
 #include <linux/jiffies.h>
 #include <linux/kthread.h>
@@ -172,13 +176,18 @@ static int cpu_notifier_cb(struct notifier_block *nb,
 	struct boost_drv *b = container_of(nb, struct boost_drv, cpu_notif);
 	struct cpufreq_policy *policy = data;
 	u32 state;
+	unsigned int boost_freq;
 
 	if (action != CPUFREQ_ADJUST)
 		return NOTIFY_OK;
 
 	state = get_boost_state(b);
-	if (!(state & SCREEN_OFF) && (state & (MAX_BOOST | INPUT_BOOST)))
-		policy->min = policy->max;
+	if (!(state & SCREEN_OFF) && (state & (MAX_BOOST | INPUT_BOOST))) {
+		boost_freq = min_t(unsigned int, policy->max,
+				   CONFIG_INPUT_BOOST_CPU_FREQ_KHZ);
+		if (policy->min < boost_freq)
+			policy->min = boost_freq;
+	}
 
 	return NOTIFY_OK;
 }
@@ -367,6 +376,11 @@ static int cpu_boost_thread(void *data)
 {
 	struct boost_drv *b = data;
 	u32 old_state = 0;
+#ifdef CONFIG_INPUT_BOOST_GPU
+	bool gpu_boost_active = false;
+	bool gpu_boost_requested;
+	int gpu_ret;
+#endif
 
 	set_user_nice(current, -10);
 
@@ -380,6 +394,21 @@ static int cpu_boost_thread(void *data)
 
 		old_state = get_boost_state(b);
 		update_online_cpu_policy();
+#ifdef CONFIG_INPUT_BOOST_GPU
+		gpu_boost_requested = !(old_state & SCREEN_OFF) &&
+				      (old_state & (MAX_BOOST | INPUT_BOOST));
+		if (gpu_boost_requested != gpu_boost_active) {
+			gpu_ret = gpex_clock_input_boost(
+				gpu_boost_requested,
+				CONFIG_INPUT_BOOST_GPU_FREQ_KHZ);
+			if (!gpu_ret)
+				gpu_boost_active = gpu_boost_requested;
+			else
+				pr_warn_ratelimited("GPU input boost %s failed: %d\n",
+					gpu_boost_requested ? "enable" : "disable",
+					gpu_ret);
+		}
+#endif
 	}
 
 	return 0;

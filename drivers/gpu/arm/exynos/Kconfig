@@ -228,3 +228,21 @@ config MALI_EXYNOS_UNIT_TESTS
     default n
     help
       Choose this option to build unit tests for Mali LSI vendor code
+
+config INPUT_BOOST_GPU
+    bool "Also boost Mali GPU on input and screen wake"
+    depends on INPUT_BOOST && MALI_EXYNOS_DVFS
+    default y
+    help
+      Temporarily request a calibrated Mali GPU minimum frequency alongside
+      CPU input boost. The GPU CAL/ASV voltage table and thermal max locks
+      are respected.
+
+config INPUT_BOOST_GPU_FREQ_KHZ
+    int "Mali GPU input boost target (kHz)"
+    depends on INPUT_BOOST_GPU
+    range 100000 1196000
+    default 1196000
+    help
+      Requested GPU target for temporary input and screen-wake boosts.
+      The driver selects only a frequency with a valid CAL/ASV voltage entry.

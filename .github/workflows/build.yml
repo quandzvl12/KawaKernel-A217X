@@ -93,6 +93,9 @@ jobs:
           make -j$(nproc) -C "$(pwd)" O="$(pwd)/out" KCFLAGS=-w .tmp_defconfig
           if [ "${{ github.event.inputs.variant || 'enforcing' }}" != "recovery" ]; then
             grep -q '^CONFIG_INPUT_BOOST=y$' out/.config
+            grep -q '^CONFIG_INPUT_BOOST_CPU_FREQ_KHZ=2210000$' out/.config
+            grep -q '^CONFIG_INPUT_BOOST_GPU=y$' out/.config
+            grep -q '^CONFIG_INPUT_BOOST_GPU_FREQ_KHZ=1196000$' out/.config
           fi
           make -j$(nproc) -C "$(pwd)" O="$(pwd)/out" KCFLAGS=-w
 

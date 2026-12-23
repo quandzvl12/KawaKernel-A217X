@@ -35,6 +35,7 @@ typedef enum {
 	SYSFS_LOCK,
 	PMQOS_LOCK,
 	CLBOOST_LOCK,
+	INPUT_BOOST_LOCK,
 	NUMBER_LOCK
 } gpex_clock_lock_type_t;
 

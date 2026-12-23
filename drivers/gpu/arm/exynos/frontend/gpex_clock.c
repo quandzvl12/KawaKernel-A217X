@@ -18,8 +18,11 @@
  * http://www.gnu.org/licenses/gpl-2.0.html.
  */
 
+#include <linux/errno.h>
+#include <linux/module.h>
 #include <linux/slab.h>
 
+#include <linux/gpu_input_boost.h>
 #include <gpex_clock.h>
 #include <gpex_qos.h>
 #include <gpex_pm.h>
@@ -587,3 +590,61 @@ void gpex_clock_set_user_min_lock_input(int clock)
 {
 	clk_info.user_min_lock_input = clock;
 }
+
+/*
+ * Apply a temporary input boost using only an OPP backed by CAL/ASV voltage
+ * data. The separate lock slot keeps thermal, PM QoS and governor locks
+ * independent. gpex_clock_lock_clock() also honours any active maximum lock.
+ */
+int gpex_clock_input_boost(bool enable, unsigned int target_khz)
+{
+	int max_idx, min_idx, i;
+	int target_clock, cal_max_clock, selected_clock = 0;
+
+	if (!enable) {
+		if (!clk_info.kbdev)
+			return 0;
+		return gpex_clock_lock_clock(GPU_CLOCK_MIN_UNLOCK,
+					     INPUT_BOOST_LOCK, 0);
+	}
+
+	if (!clk_info.kbdev || !clk_info.table || !clk_info.table_size)
+		return -ENODEV;
+
+	if (!target_khz || clk_info.gpu_max_clock <= 0)
+		return -EINVAL;
+
+	target_clock = (int)target_khz;
+	if (target_clock > clk_info.gpu_max_clock)
+		target_clock = clk_info.gpu_max_clock;
+
+	cal_max_clock = gpexbe_clock_get_max_freq();
+	if (cal_max_clock > 0 && target_clock > cal_max_clock)
+		target_clock = cal_max_clock;
+
+	max_idx = gpex_clock_get_table_idx(clk_info.gpu_max_clock);
+	min_idx = gpex_clock_get_table_idx(clk_info.gpu_min_clock);
+	if (max_idx < 0 || min_idx < max_idx)
+		return -EINVAL;
+
+	for (i = max_idx; i <= min_idx && i < clk_info.table_size; i++) {
+		if (clk_info.table[i].clock > 0 &&
+		    clk_info.table[i].clock <= target_clock &&
+		    clk_info.table[i].voltage > 0) {
+			selected_clock = clk_info.table[i].clock;
+			break;
+		}
+	}
+
+	if (selected_clock <= 0)
+		return -ERANGE;
+
+	if (selected_clock != (int)target_khz)
+		GPU_LOG(MALI_EXYNOS_INFO,
+			"input boost requested %u kHz, using CAL/ASV OPP %d kHz\n",
+			target_khz, selected_clock);
+
+	return gpex_clock_lock_clock(GPU_CLOCK_MIN_LOCK,
+				     INPUT_BOOST_LOCK, selected_clock);
+}
+EXPORT_SYMBOL_GPL(gpex_clock_input_boost);
