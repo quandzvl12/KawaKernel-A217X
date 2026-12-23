@@ -18,9 +18,6 @@
 #include <linux/cpufreq.h>
 #include <linux/init.h>
 #include <linux/kernel.h>
-#ifdef CONFIG_INPUT_BOOST_GPU
-#include <linux/gpu_input_boost.h>
-#endif
 #include <linux/input.h>
 #include <linux/jiffies.h>
 #include <linux/kthread.h>
@@ -31,6 +28,32 @@
 #include <linux/state_notifier.h>
 #include <linux/wait.h>
 #include <linux/workqueue.h>
+
+#ifdef CONFIG_INPUT_BOOST_GPU
+/*
+ * Match the public lock API in drivers/gpu/arm/exynos/include/gpex_clock.h.
+ * Keep this minimal declaration here because that header pulls Mali-private
+ * include paths which are not exported to drivers/cpufreq/.
+ */
+typedef enum {
+	GPU_CLOCK_MAX_LOCK = 0,
+	GPU_CLOCK_MIN_LOCK,
+	GPU_CLOCK_MAX_UNLOCK,
+	GPU_CLOCK_MIN_UNLOCK,
+} gpex_clock_lock_cmd_t;
+
+typedef enum {
+	TMU_LOCK = 0,
+	SYSFS_LOCK,
+	PMQOS_LOCK,
+	CLBOOST_LOCK,
+	NUMBER_LOCK
+} gpex_clock_lock_type_t;
+
+extern int gpex_clock_lock_clock(gpex_clock_lock_cmd_t lock_command,
+				gpex_clock_lock_type_t lock_type, int clock);
+extern int gpex_clock_get_max_clock(void);
+#endif
 
 #define SCREEN_OFF	BIT(0)
 #define INPUT_BOOST	BIT(1)
@@ -52,6 +75,38 @@ static u32 get_boost_state(struct boost_drv *b)
 {
 	return (u32)atomic_read(&b->state);
 }
+
+#ifdef CONFIG_INPUT_BOOST_GPU
+#define BOOST_ACTIVE_MASK (INPUT_BOOST | MAX_BOOST)
+
+static void gpu_boost_engage(void)
+{
+	int max_clk = gpex_clock_get_max_clock();
+	int ret;
+
+	if (max_clk <= 0) {
+		pr_warn_ratelimited("GPU input boost: invalid max clock %d\\n",
+				    max_clk);
+		return;
+	}
+
+	ret = gpex_clock_lock_clock(GPU_CLOCK_MIN_LOCK, CLBOOST_LOCK, max_clk);
+	if (ret)
+		pr_warn_ratelimited("GPU input boost engage failed: %d\\n", ret);
+}
+
+static void gpu_boost_disengage(struct boost_drv *b)
+{
+	int ret;
+
+	if (get_boost_state(b) & BOOST_ACTIVE_MASK)
+		return;
+
+	ret = gpex_clock_lock_clock(GPU_CLOCK_MIN_UNLOCK, CLBOOST_LOCK, 0);
+	if (ret)
+		pr_warn_ratelimited("GPU input boost release failed: %d\\n", ret);
+}
+#endif
 
 /*
  * Re-evaluate every online CPU. CPUs sharing a policy may cause redundant
@@ -166,9 +221,9 @@ static void max_unboost_worker(struct work_struct *work)
 }
 
 /*
- * CPUFREQ_ADJUST starts from user_policy on every policy refresh. Therefore,
- * leave policy->min untouched while idle; forcing cpuinfo.min_freq here would
- * override userspace, battery-saver and PM QoS minimum constraints.
+ * During input/wake boost, raise each policy to its currently allowed maximum.
+ * CPUFreq has already applied policy/thermal/PM-QoS caps to policy->max.
+ * When idle, leave the user minimum untouched.
  */
 static int cpu_notifier_cb(struct notifier_block *nb,
 			   unsigned long action, void *data)
@@ -176,18 +231,13 @@ static int cpu_notifier_cb(struct notifier_block *nb,
 	struct boost_drv *b = container_of(nb, struct boost_drv, cpu_notif);
 	struct cpufreq_policy *policy = data;
 	u32 state;
-	unsigned int boost_freq;
 
 	if (action != CPUFREQ_ADJUST)
 		return NOTIFY_OK;
 
 	state = get_boost_state(b);
-	if (!(state & SCREEN_OFF) && (state & (MAX_BOOST | INPUT_BOOST))) {
-		boost_freq = min_t(unsigned int, policy->max,
-				   CONFIG_INPUT_BOOST_CPU_FREQ_KHZ);
-		if (policy->min < boost_freq)
-			policy->min = boost_freq;
-	}
+	if (!(state & SCREEN_OFF) && (state & (MAX_BOOST | INPUT_BOOST)))
+		policy->min = policy->max;
 
 	return NOTIFY_OK;
 }
@@ -376,44 +426,42 @@ static int cpu_boost_thread(void *data)
 {
 	struct boost_drv *b = data;
 	u32 old_state = 0;
-#ifdef CONFIG_INPUT_BOOST_GPU
-	bool gpu_boost_active = false;
-	bool gpu_boost_requested;
-	int gpu_ret;
-#endif
 
 	set_user_nice(current, -10);
 
 	while (!kthread_should_stop()) {
+		u32 curr_state;
+
 		wait_event_interruptible(b->boost_waitq,
-			get_boost_state(b) != old_state ||
+			(curr_state = get_boost_state(b)) != old_state ||
 			kthread_should_stop());
 
 		if (kthread_should_stop())
 			break;
 
-		old_state = get_boost_state(b);
-		update_online_cpu_policy();
 #ifdef CONFIG_INPUT_BOOST_GPU
-		gpu_boost_requested = !(old_state & SCREEN_OFF) &&
-				      (old_state & (MAX_BOOST | INPUT_BOOST));
-		if (gpu_boost_requested != gpu_boost_active) {
-			gpu_ret = gpex_clock_input_boost(
-				gpu_boost_requested,
-				CONFIG_INPUT_BOOST_GPU_FREQ_KHZ);
-			if (!gpu_ret)
-				gpu_boost_active = gpu_boost_requested;
-			else
-				pr_warn_ratelimited("GPU input boost %s failed: %d\n",
-					gpu_boost_requested ? "enable" : "disable",
-					gpu_ret);
-		}
+		/*
+		 * gpex_clock_lock_clock() can take mutexes while changing the
+		 * clock. Run it in process context, never from input callbacks.
+		 */
+		if (!(old_state & BOOST_ACTIVE_MASK) &&
+		    (curr_state & BOOST_ACTIVE_MASK))
+			gpu_boost_engage();
+		else if ((old_state & BOOST_ACTIVE_MASK) &&
+			 !(curr_state & BOOST_ACTIVE_MASK))
+			gpu_boost_disengage(b);
 #endif
+
+		if (((old_state ^ curr_state) & SCREEN_OFF) ||
+		    (!!(old_state & (INPUT_BOOST | MAX_BOOST)) !=
+		     !!(curr_state & (INPUT_BOOST | MAX_BOOST))))
+			update_online_cpu_policy();
+
+		old_state = curr_state;
 	}
 
 	return 0;
 }
-
 late_initcall(cpu_input_boost_init);
 
 MODULE_DESCRIPTION("Kawa CPU input and screen-wake boost");

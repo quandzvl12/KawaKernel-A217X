@@ -391,15 +391,5 @@ config WAKE_BOOST_DURATION_MS
 	help
 	  Duration of the CPU boost after the screen resumes.
 
-config INPUT_BOOST_CPU_FREQ_KHZ
-	int "CPU input boost target (kHz)"
-	depends on INPUT_BOOST
-	range 100000 3000000
-	default 2210000
-	help
-	  Target frequency for temporary input and screen-wake boosts.
-	  The active CPUFreq policy maximum (including thermal and PM QoS
-	  limits) is always respected.
-
 endif
 endmenu
