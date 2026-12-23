@@ -114,11 +114,18 @@ jobs:
           Kawa/mkdtimg cfg_create out/arch/arm64/boot/dts/dtb.img Kawa/dtb.cfg -d out/arch/arm64/boot/dts/exynos
           Kawa/mkdtimg cfg_create out/arch/arm64/boot/dts/dtbo.img Kawa/dtbo.cfg -d out/arch/arm64/boot/dts/samsung/a21s
 
+          # Embed the freshly built Exynos850 DTB in the AnyKernel package.
+          # Otherwise AnyKernel3 reuses the DTB extracted from the installed boot image.
+          test -s out/arch/arm64/boot/dts/dtb.img
+          cp -f out/arch/arm64/boot/dts/dtb.img Kawa/AnyKernel3/dtb.img
+
       - name: Package flashable zip (AnyKernel3)
         run: |
           cp -f out/arch/arm64/boot/Image Kawa/AnyKernel3/
+          test -s Kawa/AnyKernel3/dtb.img
           cd Kawa/AnyKernel3
           zip -r9 "${GITHUB_WORKSPACE}/${ZIPNAME}" * -x .git README.md
+          unzip -l "${GITHUB_WORKSPACE}/${ZIPNAME}" | grep -q 'dtb.img'
           echo "Package size: $(du -h "${GITHUB_WORKSPACE}/${ZIPNAME}" | cut -f1)"
 
       - name: Upload flashable zip
