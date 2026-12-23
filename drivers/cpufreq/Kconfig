@@ -361,5 +361,35 @@ config QORIQ_CPUFREQ
 	  This adds the CPUFreq driver support for Freescale QorIQ SoCs
 	  which are capable of changing the CPU's frequency dynamically.
 
+
+config INPUT_BOOST
+	bool "Boost CPU on touch/key input and screen wake"
+	depends on CPU_FREQ && STATE_NOTIFIER
+	default n
+	help
+	  Temporarily raise each active CPU frequency policy's minimum to
+	  that policy's current maximum after touchscreen or key input.
+	  Also apply a longer boost after the display resumes through the
+	  Samsung state_notifier. The cpufreq policy maximum remains in
+	  force, so thermal and other maximum-frequency limits are respected.
+
+	  If unsure, say N.
+
+config INPUT_BOOST_DURATION_MS
+	int "Input boost duration (ms)"
+	depends on INPUT_BOOST
+	range 1 1000
+	default 40
+	help
+	  Duration of the temporary CPU boost after input events.
+
+config WAKE_BOOST_DURATION_MS
+	int "Screen wake boost duration (ms)"
+	depends on INPUT_BOOST
+	range 1 5000
+	default 500
+	help
+	  Duration of the CPU boost after the screen resumes.
+
 endif
 endmenu
